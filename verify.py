@@ -1,4 +1,4 @@
-"""核对固定文件。学生用自己的副本自查，教师始终用独立保存的清单。"""
+"""请在提交前核对固定文件和接口。复测时我会用独立保存的清单再检查一次。"""
 import argparse
 import hashlib
 import inspect
@@ -13,14 +13,15 @@ def check_tree(folder, *, trusted=ROOT, exported=False):
     """只读文件，不导入被检查目录的模块。exported=True 用于教师导出的原始 Git 文件。"""
     folder, trusted = Path(folder), Path(trusted)
     manifest = (trusted / LIST).read_bytes()
-    if not (folder / LIST).is_file() or (folder / LIST).read_bytes() != manifest:
+    if folder != trusted and (not (folder / LIST).is_file() or (folder / LIST).read_bytes() != manifest):
         raise ValueError('框架校验清单与教师版本不同')
-    files = {}
+    readme = folder / 'README.md'
+    if not readme.is_file() or not readme.read_bytes().strip():
+        raise ValueError('请在仓库根目录保留 README.md，写明运行方法')
+    files, changed = set(), []
     for line in manifest.decode().splitlines():
         sha, name = line.split('  ', 1)
-        files[name] = sha
-    changed = []
-    for name, sha in files.items():
+        files.add(name)
         path = folder / name
         if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
             changed.append(name)
@@ -49,19 +50,20 @@ def check_tree(folder, *, trusted=ROOT, exported=False):
 
 
 def check_python():
-    # 只在学生本地或评测容器中执行，教师宿主机不调用。
+    # 请只在本地自测或评测容器中执行。我们在宿主机上只核对文件。
     from policy import Baseline
     from runtime import Session
     from solution.impl import Implementation, Policy
+    def layout(fn):
+        return [(p.name, p.kind, p.default) for p in inspect.signature(fn).parameters.values()]
+
     for cls, base, methods in [
             (Policy, Baseline, ('__init__','admit','hit','victim','after','thread_counts')),
             (Implementation, Session, ('__init__','infer'))]:
         if not issubclass(cls, base):
             raise ValueError(f'{cls.__name__} 须继承 {base.__name__}')
         for method in methods:
-            def layout(obj):
-                return [(p.name,p.kind,p.default) for p in inspect.signature(getattr(obj,method)).parameters.values()]
-            if layout(cls) != layout(base):
+            if layout(getattr(cls, method)) != layout(getattr(base, method)):
                 raise ValueError(f'请保留 {cls.__name__}.{method}{inspect.signature(getattr(base,method))} 的参数')
 
 

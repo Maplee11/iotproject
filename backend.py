@@ -8,18 +8,19 @@ import sys
 
 
 def build(original, patch):
-    # A separate tree per patch keeps incremental builds useful locally.
-    digest = hashlib.sha256(os.fsencode(original) + b'\0' + patch.read_bytes()).hexdigest()
+    # 按补丁内容区分构建目录。同一份补丁再次编译时可复用已有产物。
+    data = patch.read_bytes()
+    digest = hashlib.sha256(os.fsencode(original) + b'\0' + data).hexdigest()
     root = Path("build").resolve() / ("backend-" + digest)
     src, out = root / "source", root / "patched"
     if not (root / "applied").exists():
         root.mkdir(parents=True, exist_ok=True)
         if src.exists():
             raise ValueError(f"上次准备源码时中断，请先移走 {root}")
-        shutil.copytree(original, src, ignore=shutil.ignore_patterns(".git", "build"))
-        if any(line.startswith((b"rename ", b"copy ", b"old mode ", b"new mode ", b"new file mode 120", b"GIT binary patch")) for line in patch.read_bytes().splitlines()):
+        if any(line.startswith((b"rename ", b"copy ", b"old mode ", b"new mode ", b"new file mode 120", b"GIT binary patch")) for line in data.splitlines()):
             raise ValueError("后端补丁请只保留源码文本改动")
-        # Avoid interpreting paths relative to the enclosing course repository.
+        # 在独立的源码副本里应用补丁，避免路径指向课程仓库。
+        shutil.copytree(original, src, ignore=shutil.ignore_patterns(".git", "build"))
         def git(*args):
             return subprocess.check_output(["git", *args], cwd=src)
         git("init", "-q")

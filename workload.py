@@ -1,21 +1,23 @@
-"""Replay one device agent at a time. Recorded tool actions make every run comparable."""
+"""我们按记录回放工具调用，保证各组在每一轮看到相同的输入。"""
 import argparse
 import json
 import random
+
+PUBLIC_SEED = 20261214
 
 
 def generate(seed):
     rng = random.Random(seed)
     devices = rng.sample(range(120, 960), 4)
     cases = ['连续追问', '长日志', '超时重试', '回退复查']
-    # Revisit devices after intervening tasks. One tool schema changes on a revisit.
+    # 穿插其他任务后再访问同一台设备。请注意其中一台设备的工具定义发生了变化。
     order = [0, 1, 2, 3, 2, 0, 3, 1]
-    if seed != 20261214:
+    if seed != PUBLIC_SEED:
         rng.shuffle(order)
         rng.shuffle(cases)
     seen = set()
     for task, slot in enumerate(order, 1):
-        case = cases[(task - 1) % 4]
+        case = cases[(task - 1) % len(cases)]
         device = devices[slot]
         unit = 'celsius' if slot == 0 and slot in seen else 'C'
         seen.add(slot)
@@ -47,7 +49,7 @@ def generate(seed):
         third = exchange(logs, report) if failure else exchange(check, f'通道{channel}复核值{value}')
         active = prefix + second + third
         if branch:
-            # Drop the incorrect channel branch, then continue from an earlier checkpoint.
+            # 放弃查错通道的历史，从更早的检查点继续。
             active = prefix
             edit = f' 用户更正：放弃刚才的日志分支，改查通道{channel+1}。'
             channel += 1
@@ -55,7 +57,7 @@ def generate(seed):
             edit = ''
         fourth = edit + exchange(action('check', channel=channel), f'最新读数{value+1}')
         fifth = exchange(action('logs', channel=channel), f'末条记录设备{device}，通道{channel}，读数{value+1}')
-        # Each prefix+suffix contains only the actions and observations available in this turn.
+        # 每轮的 prefix 和 suffix 只包含当时已知的信息。
         prompts = [
             (base, user + '请给出第一步查询的 JSON。', 16),
             (base, start + '请给出日志查询的 JSON。', 16),
@@ -65,14 +67,14 @@ def generate(seed):
             (active, fourth + fifth + '请依据当前有效分支给出结论和处理建议。', 24),
         ]
         for turn, (before, after, limit) in enumerate(prompts, 1):
-            idx = (task - 1) * 6 + turn - 1
+            idx = (task - 1) * len(prompts) + turn - 1
             yield dict(id=idx, wave=idx, task=task, turn=turn, scenario=case,
                        limit=limit, prefix=before, suffix=after)
 
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
-    p.add_argument('--seed', type=int, default=20261214)
+    p.add_argument('--seed', type=int, default=PUBLIC_SEED)
     p.add_argument('--quick', action='store_true')
     args = p.parse_args()
     for r in generate(args.seed):

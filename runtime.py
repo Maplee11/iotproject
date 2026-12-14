@@ -1,4 +1,4 @@
-"""Single-server CPU inference. No third-party Python packages required."""
+"""在一台 CPU 服务器上逐轮推理。Python 部分只用标准库。"""
 import ctypes as ct
 import json
 import os
@@ -69,13 +69,19 @@ class CPU:
         self.save_into(block)
         return block
 
-    def save_into(self, block):
-        """将当前快照直接写入恰好 size() 字节的可写连续缓冲区。"""
+    @staticmethod
+    def _buffer(block):
         view = memoryview(block).cast("B")
-        self.lib.cpu_save((ct.c_uint8 * len(view)).from_buffer(view), len(view))
+        return (ct.c_uint8 * len(view)).from_buffer(view)
+
+    def save_into(self, block):
+        """请提供恰好 size() 字节的可写连续缓冲区。"""
+        buf = self._buffer(block)
+        self.lib.cpu_save(buf, len(buf))
 
     def restore(self, block, pos):
-        self.lib.cpu_restore((ct.c_uint8 * len(block)).from_buffer(block), len(block), pos)
+        buf = self._buffer(block)
+        self.lib.cpu_restore(buf, len(buf), pos)
 
     def eog(self, token):
         return self.lib.cpu_eog(token)
@@ -88,7 +94,7 @@ class CPU:
 
 
 class Session:
-    """固定的默认推理过程。子类可以重写 infer、save_prefix 等实现。"""
+    """请在 Implementation 子类中重写需要改动的方法，保留这里的基线。"""
     def __init__(self, cpu, policy, probe=False, profile=None):
         self.cpu, self.policy, self.probe = cpu, policy, probe
         self.blocks = {}
@@ -166,8 +172,7 @@ class Session:
         generated = time.perf_counter_ns()
         cpu.clear()
         cleared = time.perf_counter_ns()
-        # The first prediction comes from the last input token. A restored
-        # prefix is charged to restore_ns, never to prefill_ns as well.
+        # 最后一个输入 token 给出首个预测。命中时请把前缀耗时记在恢复项，避免重复计时。
         prefix_ns = ready - start
         timings = dict(hit=hit, prefix_ns=prefix_ns, save_ns=saved-ready,
                        rest_ns=cleared-saved, restore_ns=prefix_ns if hit else 0,
@@ -209,16 +214,17 @@ def output(*args):
 
 
 def main(model, threads, budget, mode):
-    if mode not in ("on", "off", "probe") or int(budget) < 0:
+    threads, budget = int(threads), int(budget)
+    if mode not in ("on", "off", "probe") or budget < 0:
         raise ValueError("mode or budget")
-    cpu = CPU(model, int(threads))
+    cpu = CPU(model, threads)
     try:
-        # off/probe 从不导入学生模块。
+        # 我们只在 on 模式下加载各组的实现。
         if mode == "on":
             from solution.impl import Policy, Implementation
         else:
             Policy, Implementation = Baseline, Session
-        policy = Policy(int(budget), int(threads))
+        policy = Policy(budget, threads)
         profile_path = os.environ.get("AIOT_PROFILE")
         profile = [] if profile_path else None
         session = Implementation(cpu, policy, mode == "probe", profile)
@@ -229,7 +235,7 @@ def main(model, threads, budget, mode):
             row = sys.stdin.readline().rstrip("\n").split("\t")
             req = Request(*map(int, row[:4]), *row[4:])
             run_turn(session, req, output)
-        # Write only after EOF so disk I/O does not enter the timed turns.
+        # 全部请求结束后再写盘，避免将文件读写计入单轮推理。
         if profile_path:
             Path(profile_path).write_text(json.dumps(profile, indent=2), encoding="utf-8")
     finally:

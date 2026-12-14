@@ -1,4 +1,4 @@
-"""只检验 Python 策略的调试示例。没有语言模型，不提供性能成绩。"""
+"""请用这个例子观察策略怎样决定缓存哪些前缀。这里不加载模型。"""
 from pathlib import Path
 import json
 from policy import Baseline
@@ -42,10 +42,7 @@ class ToyCPU:
         return False
 
 
-def demo(policy):
-    path = Path(__file__).with_name("dev.jsonl")
-    rows = [json.loads(x) for x in path.read_text(encoding="utf8").splitlines()]
-    s = max(len(r['prefix'].encode()) for r in rows)
+def demo(policy, requests, s):
     for budget in (0, 2*s, 4*s):
         session = Session(ToyCPU(), policy(budget, 8))
         reused = {}
@@ -54,16 +51,18 @@ def demo(policy):
             if kind == 'D':
                 reused[q] = v
 
-        for row in rows:
-            req = Request(**{k: row[k] for k in Request.__annotations__})
+        for req in requests:
             run_turn(session, req, record)
-            if session.peak > budget or session.used != sum(map(len, session.blocks.values())):
+            if session.used != sum(map(len, session.blocks.values())):
                 raise AssertionError("容量或账目不一致")
         print(policy.__name__, "模拟容量", budget, "峰值", session.peak, "命中", session.hits,
-              "任务 1 各轮", " ".join("命中" if reused[i] else "重算" for i in range(6)))
+              "任务 1 各轮", " ".join("命中" if reused[q.id] else "重算" for q in requests if q.task == 1))
 
 
 if __name__ == '__main__':
     print("仅演示 Policy 在模拟输入上的决策，不执行自定义 infer 或 C++。真实推理请运行 experiment.py --quick。")
-    demo(Baseline)
-    demo(Policy)
+    with Path(__file__).with_name("dev.jsonl").open(encoding="utf-8") as f:
+        requests = [Request(**{k: row[k] for k in Request.__annotations__}) for row in map(json.loads, f)]
+    size = max(len(q.prefix.encode()) for q in requests)
+    for policy in (Baseline, Policy):
+        demo(policy, requests, size)

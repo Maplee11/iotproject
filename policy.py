@@ -1,4 +1,4 @@
-"""固定基线。学生在 solution/impl.py 的 Policy 中覆盖策略方法。"""
+"""请保留这里的基线，在 solution/impl.py 的 Policy 中重写策略方法。"""
 from collections import OrderedDict
 
 
@@ -27,5 +27,5 @@ class Baseline:
         """在这里记录历史数据，供后续决策使用。"""
 
     def thread_counts(self, req):
-        """依次返回解码、预填充的线程数。不能超过教师分配的线程上限。"""
+        """依次返回解码、预填充的线程数。请遵守本次实验的线程上限。"""
         return self.threads, self.threads

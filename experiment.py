@@ -32,7 +32,7 @@ def main():
     parser.add_argument('--threads', type=int, default=8, help='线程上限，默认 8')
     parser.add_argument('--quick', action='store_true', help='只用 1 个任务的 6 轮输入检查流程')
     parser.add_argument('--gap-ms', type=int, default=0, help='任务内两轮之间等待的毫秒数，仅供补充实验')
-    parser.add_argument('--size', type=int, help='教师公布的 S，单位为字节，省略时由原程序标定')
+    parser.add_argument('--size', type=int, help='课上公布的 S，单位为字节，省略时由原程序标定')
     parser.add_argument('--out', type=Path, help='新建结果目录，默认在 results 下按时间命名')
     args = parser.parse_args()
     if not args.model or not Path(args.model).is_file():
@@ -44,10 +44,10 @@ def main():
     model = Path(args.model).resolve()
     name = 'quick' if args.quick else 'dev'
     trace = ROOT / 'dev.jsonl'
-    # The sample is the first complete task of the public trace.
-    inputs = trace
+    # 快速测试仅取第一项任务，请保留原始行，便于按摘要核对输入。
+    inputs = trace.read_bytes()
     if args.quick:
-        lines = trace.read_bytes().splitlines(keepends=True)
+        lines = inputs.splitlines(keepends=True)
         inputs = b''.join(line for line in lines if json.loads(line)['task'] == 1)
     out = (args.out or ROOT / 'results' / datetime.now().strftime(name+'-%Y%m%d-%H%M%S-%f')).resolve()
     if out.exists():
@@ -56,8 +56,7 @@ def main():
     print('结果目录', out, flush=True)
     out.mkdir(parents=True)
     starter = ROOT / 'starter'
-    for folder in (starter, ROOT):
-        subprocess.run(['sh', 'build.sh'], cwd=folder, check=True)
+    subprocess.run(['sh','build.sh','--experiment'], cwd=ROOT, check=True)
 
     def run(label, folder, budget, mode, ref=None):
         print(f'运行 {label}，限额 {budget} B', flush=True)
@@ -70,7 +69,7 @@ def main():
         write_json(out / (label + '.json'), result)
         return result
 
-    # Only the unmodified reference measures S and supplies expected tokens.
+    # 我们以未改动的原程序标定 S，并用它生成逐轮核对的答案。
     reference = run('reference', starter, 0, 'off' if args.size else 'probe')
     size = args.size or reference['summary']['largest']
     if size <= 0:

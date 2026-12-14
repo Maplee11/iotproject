@@ -1,6 +1,9 @@
-"""Run ONE engine process on a trace, time its output externally and verify token IDs."""
+"""我们从进程外计时，逐轮发送请求，核对返回的 token ID。"""
 import argparse, json, math, statistics, subprocess, time, hashlib
 from pathlib import Path
+from threading import Timer
+
+FIELDS=('id','task','turn','limit','prefix','suffix')
 
 def require(ok,msg):
     if not ok:
@@ -29,7 +32,6 @@ def benchmark(cmd,trace,budget,reference=None,timeout=1800,env=None,gap_ms=0):
     tasks={}
     peak=largest=0
     proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,env=env)
-    from threading import Timer
     expired=[]
     def stop():
         expired.append(True)
@@ -44,10 +46,8 @@ def benchmark(cmd,trace,budget,reference=None,timeout=1800,env=None,gap_ms=0):
         require(read()==['READY'],'startup')
         for r in requests:
             require(not any(x in r['prefix']+r['suffix'] for x in '\r\n\t'),'invalid text')
-            fields=('id','task','turn','limit','prefix','suffix')
-            payload='1\n'+'\t'.join(str(r[k]) for k in fields)+'\n'
+            payload=('1\n'+'\t'.join(str(r[k]) for k in FIELDS)+'\n').encode()
             rec=records[str(r['id'])]=dict(tokens=[],task=r['task'],turn=r['turn'],scenario=r['scenario'])
-            payload=payload.encode()
             if gap_ms and r['turn']>1:
                 time.sleep(gap_ms/1000)  # 仅用于补充实验，等待不计入推理时间。
             start=time.perf_counter_ns()
@@ -76,12 +76,14 @@ def benchmark(cmd,trace,budget,reference=None,timeout=1800,env=None,gap_ms=0):
             end=read()
             elapsed=(time.perf_counter_ns()-start)/1e6
             require(len(end)==3 and end[0]=='END','missing END')
-            require(peak<=int(end[1])<=budget and largest<=int(end[2]),'peak invalid or over budget')
-            peak,largest=map(int,end[1:])
+            new_peak,new_largest=map(int,end[1:])
+            require(peak<=new_peak<=budget and largest<=new_largest,'peak invalid or over budget')
+            peak,largest=new_peak,new_largest
             require(peak or not rec['reused'],'reuse but zero peak')
             rec.update(elapsed_ms=elapsed,peak=peak)
-            task=tasks.setdefault(str(r['task']),dict(scenario=r['scenario'],turns=0,elapsed_ms=0,
-                                                       reused=0,first_ms=rec['ttft_ms']))
+            if r['turn']==1:
+                task=tasks[str(r['task'])]=dict(scenario=r['scenario'],turns=0,elapsed_ms=0,
+                                               reused=0,first_ms=rec['ttft_ms'])
             task['turns']+=1
             task['elapsed_ms']+=elapsed
             task['reused']+=rec['reused']
@@ -90,8 +92,10 @@ def benchmark(cmd,trace,budget,reference=None,timeout=1800,env=None,gap_ms=0):
     finally:
         if proc.poll() is None:
             proc.kill()
-        proc.wait()
+            proc.wait()
         timer.cancel()
+        proc.stdin.close()
+        proc.stdout.close()
     ttft=sorted(r['ttft_ms'] for r in records.values())
     times=[x['elapsed_ms'] for x in tasks.values()]
     total=sum(times)

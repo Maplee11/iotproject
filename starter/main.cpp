@@ -1,5 +1,4 @@
-// CPU starter. One model, sequential requests, optional byte-bounded LRU.
-// See 实验说明.md for the protocol. Implement infer in solution/native.hpp.
+// 我们用同一模型逐轮执行请求，按字节限制缓存。请在 solution/native.hpp 中实现 infer。
 #include "llama.h"
 #include <algorithm>
 #include <iostream>
@@ -17,6 +16,13 @@ using EmitToken = function<void(llama_token)>;
 void check(bool ok, const char *why) {
     if (!ok) throw runtime_error(why);
 }
+static void save_snapshot(llama_context *ctx, uint8_t *dst, size_t n) {
+    check(n>0 && llama_state_seq_get_data(ctx,dst,n,0)==n,"save");
+}
+static void restore_snapshot(llama_context *ctx, const uint8_t *src, size_t n, int pos) {
+    check(n>0 && llama_state_seq_set_data(ctx,src,n,0)==n,"restore");
+    check(llama_memory_seq_pos_max(llama_get_memory(ctx),0)==pos-1,"position");
+}
 struct Request {
     int id, task, turn, limit;
     string prefix, suffix;
@@ -32,8 +38,7 @@ struct Cache {
         for (auto i=items.begin(); i!=items.end(); ++i) {
             if (i->key!=key) continue;
             auto &b=i->data;
-            check(llama_state_seq_set_data(ctx,b.data(),b.size(),0)==b.size(),"restore");
-            check(llama_memory_seq_pos_max(llama_get_memory(ctx),0)==(int)key.size()-1,"position");
+            restore_snapshot(ctx,b.data(),b.size(),key.size());
             items.splice(items.begin(),items,i);
             return true;
         }
@@ -60,10 +65,11 @@ struct Cache {
         }
         reserve(n);
         items.push_front({key,vector<uint8_t>(n)});
-        check(llama_state_seq_get_data(ctx,items.front().data.data(),n,0)==n,"save");
+        save_snapshot(ctx,items.front().data.data(),n);
     }
 };
 struct Engine {
+    static constexpr int chunk_size=512;
     llama_model *model;
     const llama_vocab *vocab;
     llama_context *ctx;
@@ -77,9 +83,9 @@ struct Engine {
         auto c=llama_context_default_params();
         c.n_threads=c.n_threads_batch=threads;
         c.n_ctx=4096;
-        // Token chunk capacity within one request, not a sequence count.
+        // 每次只处理一条序列。chunk_size 限制同一条序列中每次前向计算的 token 数。
         c.n_seq_max=1;
-        c.n_batch=c.n_ubatch=512;
+        c.n_batch=c.n_ubatch=chunk_size;
         ctx=llama_init_from_model(model,c);
         check(ctx,"init");
         batch=llama_batch_ext_init(ctx);
@@ -98,23 +104,34 @@ struct Engine {
         return ids;
     }
     void clear(){ llama_memory_clear(llama_get_memory(ctx),true); }
-    void feed(const Tokens &ids, int pos) {
-        for (int start=0; start<(int)ids.size(); start+=512) {
-            llama_batch_ext_clear(batch);
-            int n=min(512,(int)ids.size()-start);
-            for (int i=0;i<n;i++) {
-                int idx=llama_batch_ext_add_token(batch,0,ids[start+i]);
-                llama_pos p=pos+start+i;
-                check(idx>=0 && llama_batch_ext_set_pos(batch,idx,&p),"batch position");
-            }
-            check(llama_batch_ext_set_output_logits(batch,n-1,true),"logits flag");
-            check(llama_process(ctx,LLAMA_PROCESS_TYPE_DECODE,batch)==0,"decode");
+    void process_chunk(const llama_token *ids, int n, int pos, bool all_logits) {
+        llama_batch_ext_clear(batch);
+        for (int i=0;i<n;i++) {
+            int idx=llama_batch_ext_add_token(batch,0,ids[i]);
+            llama_pos p=pos+i;
+            check(idx>=0 && llama_batch_ext_set_pos(batch,idx,&p),"batch position");
+            if (all_logits || i==n-1)
+                check(llama_batch_ext_set_output_logits(batch,idx,true),"logits flag");
         }
+        check(llama_process(ctx,LLAMA_PROCESS_TYPE_DECODE,batch)==0,"decode");
     }
-    llama_token greedy() {
-        float *a=llama_get_logits_ith(ctx,-1);
+    void feed_tokens(const llama_token *ids, int n, int pos) {
+        for (int start=0; start<n; start+=chunk_size)
+            process_chunk(ids+start,min(chunk_size,n-start),pos+start,false);
+    }
+    void feed(const Tokens &ids, int pos) {
+        feed_tokens(ids.data(),ids.size(),pos);
+    }
+    llama_token greedy_at(int index) {
+        float *a=llama_get_logits_ith(ctx,index);
         check(a,"logits");
         return max_element(a,a+llama_vocab_n_tokens(vocab))-a;
+    }
+    llama_token greedy() { return greedy_at(-1); }
+    void warmup() {
+        feed(encode("Warmup",true),0);
+        greedy();
+        clear();
     }
     size_t infer(const Request &r, Cache &cache, bool probe, const EmitToken &emit_token) {
         Tokens p=encode(r.prefix,true), s=encode(r.suffix,false);
@@ -130,7 +147,7 @@ struct Engine {
             auto id=greedy();
             emit_token(id);
             if (llama_vocab_is_eog(vocab,id) || k+1==r.limit) break;
-            feed({id},next++);
+            feed_tokens(&id,1,next++);
         }
         clear();
         return hit ? p.size() : 0;
@@ -174,9 +191,7 @@ int main(int argc,char **argv) try {
     llama_backend_init();
     {
         Engine engine(argv[1],stoi(argv[2]));
-        engine.feed(engine.encode("Warmup",true),0);
-        engine.greedy();
-        engine.clear();
+        engine.warmup();
         cout<<"READY"<<endl;
         string line;
         while (getline(cin,line)) {
