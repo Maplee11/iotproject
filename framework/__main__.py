@@ -34,10 +34,11 @@ def main():
     parser = argparse.ArgumentParser(prog="python3 framework", description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--verify', action='store_true', help='检查固定文件和 Python 接口')
+    mode.add_argument('--build', action='store_true', help='离线编译 CPU 依赖、原程序和本组实现，无需模型')
     mode.add_argument('--demo', action='store_true', help='用模拟状态试跑 Python 各阶段，无需模型')
     parser.add_argument('--model', default=os.getenv('MODEL'), help='本机 GGUF 文件，默认取环境变量 MODEL')
     parser.add_argument('--threads', type=int, default=8, help='线程上限，默认 8')
-    mode.add_argument('--quick', action='store_true', help='只用 1 个任务的 6 轮输入检查流程')
+    mode.add_argument('--quick', action='store_true', help='检查第一张工单的 6 轮输入，未指定模型时自动生成测试权重')
     parser.add_argument('--gap-ms', type=int, default=0, help='任务内两轮之间等待的毫秒数，仅供补充实验')
     parser.add_argument('--size', type=int, help='课上公布的 S，单位为字节，省略时由原程序标定')
     parser.add_argument('--out', type=Path, help='新建结果目录，默认在 results 下按时间命名')
@@ -45,16 +46,28 @@ def main():
     if args.verify:
         from verify import verify
         return verify()
+
+    def compile_all():
+        build = subprocess.run(['sh', 'framework/build.sh', '--experiment'], cwd=ROOT)
+        if build.returncode:
+            raise SystemExit(build.returncode)
+
+    if args.build:
+        compile_all()
+        print('编译完成。请运行 python3 framework --quick 做推理自检。')
+        return
     if args.demo:
         from demo import main as demo
         return demo()
-    if not args.model or not Path(args.model).is_file():
-        parser.error('请用 --model 指定本机 GGUF 文件，或先设置 MODEL。无权重时可先运行 python3 framework --demo。')
+    smoke = args.quick and not args.model
+    if smoke and args.size is not None:
+        parser.error('随机测试权重不能使用正式模型的 S，请去掉 --size 或指定模型。')
+    if not smoke and (not args.model or not Path(args.model).is_file()):
+        parser.error('完整实验请指定本机模型 --model 或 MODEL。无权重时可先运行 python3 framework --quick。')
     if args.gap_ms < 0:
         parser.error('--gap-ms 不能为负数')
     if args.threads <= 0 or (args.size is not None and args.size <= 0):
         parser.error('--threads 和 --size 必须为正整数')
-    model = Path(args.model).resolve()
     name = 'quick' if args.quick else 'dev'
     trace = FRAMEWORK / 'dev.jsonl'
     # 快速测试仅取第一项任务，请保留原始行，便于按摘要核对输入。
@@ -68,8 +81,15 @@ def main():
     commit = revision()
     print('结果目录', out, flush=True)
     out.mkdir(parents=True)
+    if smoke:
+        from smoke_model import make_model
+        print('未指定模型，正在生成随机测试权重。仅检查编译和推理流程，不计入实验成绩。', flush=True)
+        model = out / 'smoke-untrained.gguf'
+        make_model(model)
+    else:
+        model = Path(args.model).resolve()
     starter = FRAMEWORK / 'starter'
-    subprocess.run(['sh','framework/build.sh','--experiment'], cwd=ROOT, check=True)
+    compile_all()
 
     def run(label, folder, budget, mode, ref=None):
         print(f'运行 {label}，限额 {budget} B', flush=True)
@@ -90,6 +110,8 @@ def main():
     title = '样例自检（仅供调试）' if args.quick else '公开集多轮任务对照'
     if args.gap_ms:
         title = f'补充实验（轮间等待 {args.gap_ms} ms，等待时间不计入推理）'
+    if smoke:
+        title = '离线自检（随机权重，仅验证程序流程）'
     source = 'dev.jsonl 的任务 1' if args.quick else trace.name
     lines = ['# ' + title, '', f'模型 {model.name}，输入 {source}，线程上限 {args.threads}，S = {size} B。',
              '', '代码版本 ' + commit, '', '## 单个端侧 Agent（batch size = 1）', '',
