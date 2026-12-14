@@ -16,3 +16,4 @@ __pycache__/
 /on-*.json
 /off-*.json
 cpu_backend.so
+/results/

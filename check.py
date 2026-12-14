@@ -6,7 +6,7 @@ def require(ok,msg):
     if not ok:
         raise ValueError(msg)
 
-def benchmark(cmd,trace,budget,reference=None,timeout=1800):
+def benchmark(cmd,trace,budget,reference=None,timeout=1800,env=None):
     raw=Path(trace).read_bytes()
     digest=hashlib.sha256(raw).hexdigest()
     requests=[json.loads(x) for x in raw.splitlines()]
@@ -16,7 +16,7 @@ def benchmark(cmd,trace,budget,reference=None,timeout=1800):
     records={}
     waves=[]
     peak=largest=0
-    proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0)
+    proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,env=env)
     from threading import Timer
     expired=[]
     def stop():

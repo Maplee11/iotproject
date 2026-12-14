@@ -1,5 +1,7 @@
 """Single-server CPU inference. No third-party Python packages required."""
 import ctypes as ct
+import json
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -82,11 +84,12 @@ class CPU:
 
 class Session:
     """Students working on snapshots or decoding may also edit this Python class."""
-    def __init__(self, cpu, policy, probe=False):
+    def __init__(self, cpu, policy, probe=False, profile=None):
         self.cpu, self.policy, self.probe = cpu, policy, probe
         self.blocks = {}
         self.peak = self.largest = self.hits = self.used = 0
         self.budget = policy.budget
+        self.profile = profile
 
     def save_prefix(self, req, key):
         p = self.policy
@@ -115,8 +118,8 @@ class Session:
         pos = len(key) + len(tail)
         if not tail or pos + req.limit > 4096:
             raise ValueError("invalid sequence length")
-        start = time.perf_counter_ns()
         hit = key in self.blocks
+        start = time.perf_counter_ns()
         if hit:
             cpu.restore(self.blocks[key], len(key))
             p.hit(req, key)
@@ -128,15 +131,29 @@ class Session:
             self.save_prefix(req, key)
         saved = time.perf_counter_ns()
         token = cpu.feed(tail, len(key))
+        first = time.perf_counter_ns()
+        decode_ns = 0
         for j in range(req.limit):
             emit("T", req.id, token)
             if cpu.eog(token) or j + 1 == req.limit:
                 break
+            step = time.perf_counter_ns()
             token = cpu.feed([token], pos)
+            decode_ns += time.perf_counter_ns() - step
             pos += 1
+        generated = time.perf_counter_ns()
         cpu.clear()
-        p.after(req, key, dict(hit=hit, prefix_ns=ready-start, save_ns=saved-ready,
-                               rest_ns=time.perf_counter_ns()-saved))
+        cleared = time.perf_counter_ns()
+        # The first prediction comes from the last input token. A restored
+        # prefix is charged to restore_ns, never to prefill_ns as well.
+        prefix_ns = ready - start
+        timings = dict(hit=hit, prefix_ns=prefix_ns, save_ns=saved-ready,
+                       rest_ns=cleared-saved, restore_ns=prefix_ns if hit else 0,
+                       prefill_ns=(0 if hit else prefix_ns) + first-saved,
+                       decode_ns=decode_ns, clear_ns=cleared-generated)
+        if self.profile is not None:
+            self.profile.append(dict(id=req.id, **timings))
+        p.after(req, key, timings)
         emit("D", req.id, len(key) if hit else 0)
 
     def run(self, batch, emit):
@@ -158,7 +175,9 @@ def main(model, threads, budget, mode):
     cpu = CPU(model, int(threads))
     try:
         policy = (Policy if mode == "on" else Baseline)(int(budget), int(threads))
-        session = Session(cpu, policy, mode == "probe")
+        profile_path = os.environ.get("AIOT_PROFILE")
+        profile = [] if profile_path else None
+        session = Session(cpu, policy, mode == "probe", profile)
         output("READY")
         for line in sys.stdin:
             n = int(line)
@@ -169,6 +188,9 @@ def main(model, threads, budget, mode):
                 row = sys.stdin.readline().rstrip("\n").split("\t")
                 batch.append(Request(*map(int, row[:4]), *row[4:]))
             session.run(batch, output)
+        # Write only after EOF so disk I/O does not enter the timed waves.
+        if profile_path:
+            Path(profile_path).write_text(json.dumps(profile, indent=2), encoding="utf-8")
     finally:
         cpu.close()
 
