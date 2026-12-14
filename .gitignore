@@ -15,10 +15,4 @@ __pycache__/
 /reference.json
 /on-*.json
 /off-*.json
-*.aux
-*.out
-*.log
-*.fls
-*.fdb_latexmk
-*.synctex.gz
 cpu_backend.so
