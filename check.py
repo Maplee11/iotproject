@@ -6,7 +6,8 @@ def require(ok,msg):
     if not ok:
         raise ValueError(msg)
 
-def benchmark(cmd,trace,budget,reference=None,timeout=1800,env=None):
+def benchmark(cmd,trace,budget,reference=None,timeout=1800,env=None,gap_ms=0):
+    require(isinstance(gap_ms,int) and gap_ms>=0,"invalid inter-turn gap")
     raw=Path(trace).read_bytes()
     digest=hashlib.sha256(raw).hexdigest()
     requests=[json.loads(x) for x in raw.splitlines()]
@@ -47,6 +48,8 @@ def benchmark(cmd,trace,budget,reference=None,timeout=1800,env=None):
             payload='1\n'+'\t'.join(str(r[k]) for k in fields)+'\n'
             rec=records[str(r['id'])]=dict(tokens=[],task=r['task'],turn=r['turn'],scenario=r['scenario'])
             payload=payload.encode()
+            if gap_ms and r['turn']>1:
+                time.sleep(gap_ms/1000)  # 仅用于补充实验，等待不计入推理时间。
             start=time.perf_counter_ns()
             while payload:
                 written=proc.stdin.write(payload)
@@ -95,7 +98,7 @@ def benchmark(cmd,trace,budget,reference=None,timeout=1800,env=None):
     intervals=sum(len(r['tokens'])-1 for r in records.values())
     decode_ms=sum(r['last_token_ms']-r['ttft_ms'] for r in records.values())
     tpot=decode_ms/intervals if intervals else None
-    summary=dict(n=len(records),batch_size=1,task_count=len(tasks),task_p50_ms=statistics.median(times),
+    summary=dict(n=len(records),batch_size=1,gap_ms=gap_ms,task_count=len(tasks),task_p50_ms=statistics.median(times),
         task_max_ms=max(times),tpot_ms=tpot,budget=budget,peak=peak,largest=largest,total_ms=total,
         p50_ms=statistics.median(ttft),p95_ms=ttft[math.ceil(.95*len(ttft))-1],
         tokens_s=sum(len(r['tokens']) for r in records.values())*1000/total,

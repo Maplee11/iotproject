@@ -1,8 +1,10 @@
 // CPU starter. One model, sequential requests, optional byte-bounded LRU.
-// See 实验说明.md for the protocol. Replace run_wave or Cache in your fork.
+// See 实验说明.md for the protocol. Implement infer in solution/native.hpp.
 #include "llama.h"
 #include <algorithm>
 #include <iostream>
+#include <functional>
+#include <type_traits>
 #include <list>
 #include <sstream>
 #include <stdexcept>
@@ -10,6 +12,7 @@
 #include <vector>
 using namespace std;
 using Tokens = vector<llama_token>;
+using EmitToken = function<void(llama_token)>;
 
 void check(bool ok, const char *why) {
     if (!ok) throw runtime_error(why);
@@ -36,17 +39,26 @@ struct Cache {
         }
         return false;
     }
+    void reserve(size_t n) {
+        check(live<=cap && n<=cap-live,"cache budget exceeded");
+        live+=n;
+        peak=max(peak,live);
+    }
+    void release(size_t n) {
+        check(n<=live,"invalid cache release");
+        live-=n;
+    }
     void insert(llama_context *ctx, const Tokens &key) {
         const size_t n=llama_state_seq_get_size(ctx,0);
         check(n>0,"snapshot size");
         largest=max(largest,n);
         if (n>cap) return;
         while (live>cap-n) {
-            live-=items.back().data.size();
+            if (items.empty()) return;
+            release(items.back().data.size());
             items.pop_back();
         }
-        live+=n;
-        peak=max(peak,live);
+        reserve(n);
         items.push_front({key,vector<uint8_t>(n)});
         check(llama_state_seq_get_data(ctx,items.front().data.data(),n,0)==n,"save");
     }
@@ -104,7 +116,7 @@ struct Engine {
         check(a,"logits");
         return max_element(a,a+llama_vocab_n_tokens(vocab))-a;
     }
-    void serve(const Request &r,Cache &cache,bool probe) {
+    size_t infer(const Request &r, Cache &cache, bool probe, const EmitToken &emit_token) {
         Tokens p=encode(r.prefix,true), s=encode(r.suffix,false);
         check(p.size()+s.size()+r.limit<=4096,"context");
         bool hit=cache.restore(ctx,p);
@@ -116,20 +128,44 @@ struct Engine {
         int next=p.size()+s.size();
         for (int k=0;k<r.limit;k++) {
             auto id=greedy();
-            cout<<"T "<<r.id<<' '<<id<<endl;
+            emit_token(id);
             if (llama_vocab_is_eog(vocab,id) || k+1==r.limit) break;
             feed({id},next++);
         }
         clear();
-        cout<<"D "<<r.id<<' '<<(hit?p.size():0)<<endl;
+        return hit ? p.size() : 0;
     }
 };
 
 #ifndef COURSE_LIBRARY
-void run_wave(Engine &engine,Cache &cache,vector<Request> &wave,const string &mode) {
-    // TODO: implement your optimization for "on". "off" must disable it.
-    for (const auto &r:wave) engine.serve(r,cache,mode=="probe");
+#ifdef COURSE_NATIVE
+#include "../solution/native.hpp"
+using Entry = size_t (*)(Engine &, Cache &, const Request &, const EmitToken &);
+static_assert(is_same_v<decltype(&infer), Entry>, "infer signature: see examples/native.hpp");
+#endif
+
+static void run_turn(Engine &engine, Cache &cache, const Request &r, const string &mode) {
+    int count=0;
+    bool ended=false;
+    const size_t previous=cache.peak;
+    EmitToken emit_token=[&](llama_token id) {
+        check(!ended && count<r.limit && id>=0 && id<llama_vocab_n_tokens(engine.vocab),"invalid token");
+        ++count;
+        cout<<"T "<<r.id<<' '<<id<<endl;
+        ended=llama_vocab_is_eog(engine.vocab,id);
+    };
+#ifdef COURSE_NATIVE
+    check(mode=="on","native extension is for on only");
+    const size_t reused=infer(engine,cache,r,emit_token);
+#else
+    const size_t reused=engine.infer(r,cache,mode=="probe",emit_token);
+#endif
+    check((ended || count==r.limit) && reused<=4096,"incomplete output or invalid reuse count");
+    check(cache.live<=cache.peak && previous<=cache.peak && cache.peak<=cache.cap,"cache accounting");
+    cout<<"D "<<r.id<<' '<<reused<<endl;
+    cout<<"END "<<cache.peak<<' '<<cache.largest<<endl;
 }
+
 int main(int argc,char **argv) try {
     check(argc==5,"runner model.gguf threads bytes mode");
     string mode=argv[4];
@@ -146,15 +182,12 @@ int main(int argc,char **argv) try {
         while (getline(cin,line)) {
             int n=stoi(line);
             check(n==1,"batch size must be 1");
-            vector<Request> wave(n);
-            for (auto &r:wave) {
-                check(bool(getline(cin,line)),"missing input");
-                istringstream row(line);
-                check(bool(row>>r.id>>r.task>>r.turn>>r.limit) && row.get()=='\t',"fields");
-                check(bool(getline(row,r.prefix,'\t')) && bool(getline(row,r.suffix)),"text");
-            }
-            run_wave(engine,cache,wave,mode);
-            cout<<"END "<<cache.peak<<' '<<cache.largest<<endl;
+            Request r;
+            check(bool(getline(cin,line)),"missing input");
+            istringstream row(line);
+            check(bool(row>>r.id>>r.task>>r.turn>>r.limit) && row.get()=='\t',"fields");
+            check(bool(getline(row,r.prefix,'\t')) && bool(getline(row,r.suffix)),"text");
+            run_turn(engine,cache,r,mode);
         }
     }
     llama_backend_free();

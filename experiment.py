@@ -31,11 +31,14 @@ def main():
     parser.add_argument('--model', default=os.getenv('MODEL'), help='本机 GGUF 文件，默认取环境变量 MODEL')
     parser.add_argument('--threads', type=int, default=8, help='线程上限，默认 8')
     parser.add_argument('--quick', action='store_true', help='只用 1 个任务的 6 轮输入检查流程')
+    parser.add_argument('--gap-ms', type=int, default=0, help='任务内两轮之间等待的毫秒数，仅供补充实验')
     parser.add_argument('--size', type=int, help='教师公布的 S，单位为字节，省略时由原程序标定')
     parser.add_argument('--out', type=Path, help='新建结果目录，默认在 results 下按时间命名')
     args = parser.parse_args()
     if not args.model or not Path(args.model).is_file():
         parser.error('请用 --model 指定本机 GGUF 文件，或先设置 MODEL。无权重时可先运行 python3 demo.py。')
+    if args.gap_ms < 0:
+        parser.error('--gap-ms 不能为负数')
     if args.threads <= 0 or (args.size is not None and args.size <= 0):
         parser.error('--threads 和 --size 必须为正整数')
     model = Path(args.model).resolve()
@@ -58,7 +61,7 @@ def main():
         if folder == ROOT:
             env['AIOT_PROFILE'] = str(out / (label + '-phases.json'))
         cmd = [str(folder / 'runner'), str(model), str(args.threads), str(budget), mode]
-        result = benchmark(cmd, trace, budget, ref, env=env)
+        result = benchmark(cmd, trace, budget, ref, env=env, gap_ms=args.gap_ms)
         write_json(out / (label + '.json'), result)
         return result
 
@@ -68,6 +71,8 @@ def main():
     if size <= 0:
         raise ValueError('原程序未测到快照容量，请检查模型和输入')
     title = '样例自检（仅供调试）' if args.quick else '公开集多轮任务对照'
+    if args.gap_ms:
+        title = f'补充实验（轮间等待 {args.gap_ms} ms，等待时间不计入推理）'
     lines = ['# ' + title, '', f'模型 {model.name}，输入 {trace.name}，线程上限 {args.threads}，S = {size} B。',
              '', '代码版本 ' + commit, '', '## 单个端侧 Agent（batch size = 1）', '',
              '| 限额 | 实现 | 任务中位耗时（ms） | 首 token P95（ms） | TPOT（ms） | token/s | 总耗时（ms） | 峰值（B） | 输出 |',

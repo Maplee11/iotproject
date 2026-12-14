@@ -1,4 +1,4 @@
-"""学生从这里开始。on 选用 Policy，off 始终使用 Baseline。"""
+"""固定基线。学生在 solution/impl.py 的 Policy 中覆盖策略方法。"""
 from collections import OrderedDict
 
 
@@ -10,6 +10,7 @@ class Baseline:
         self.threads = threads
         self.sizes = OrderedDict()    # 前缀 token 元组 -> 真实快照字节数
         self.used = 0
+        self.missing_tokens = 0    # 基线已分词、查表，本轮尚需计算的输入长度
 
     def admit(self, req, key, size):
         """新条目是否值得保存？超大条目已由框架过滤。"""
@@ -28,9 +29,3 @@ class Baseline:
     def thread_counts(self, req):
         """依次返回解码、预填充的线程数。不能超过教师分配的线程上限。"""
         return self.threads, self.threads
-
-
-class Policy(Baseline):
-    # 在这里覆盖一个或多个方法。不改时，on 与 off 行为相同。
-    # 可以利用 req.task 和 req.turn 管理跨轮快照。模型始终在本机运行。
-    pass

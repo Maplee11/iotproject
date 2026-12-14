@@ -1,8 +1,9 @@
 """只检验 Python 策略的调试示例。没有语言模型，不提供性能成绩。"""
 from pathlib import Path
 import json
-from policy import Baseline, Policy
-from runtime import Request, Session
+from policy import Baseline
+from solution.impl import Policy
+from runtime import Request, Session, run_turn
 
 
 class ToyCPU:
@@ -55,7 +56,7 @@ def demo(policy):
 
         for row in rows:
             req = Request(**{k: row[k] for k in Request.__annotations__})
-            session.run([req], record)
+            run_turn(session, req, record)
             if session.peak > budget or session.used != sum(map(len, session.blocks.values())):
                 raise AssertionError("容量或账目不一致")
         print(policy.__name__, "模拟容量", budget, "峰值", session.peak, "命中", session.hits,
@@ -63,6 +64,6 @@ def demo(policy):
 
 
 if __name__ == '__main__':
-    print("单个 Agent 逐轮回放。这里没有加载模型，模拟结果不能用于性能对比。")
+    print("仅演示 Policy 在模拟输入上的决策，不执行自定义 infer 或 C++。真实推理请运行 experiment.py --quick。")
     demo(Baseline)
     demo(Policy)
