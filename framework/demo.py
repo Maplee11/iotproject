@@ -59,8 +59,8 @@ def demo(policy, requests, s):
               "任务 1 各轮", " ".join("命中" if reused[q.id] else "重算" for q in requests if q.task == 1))
 
 
-if __name__ == '__main__':
-    print("仅演示 Policy 在模拟输入上的决策，不执行自定义 infer 或 C++。真实推理请运行 experiment.py --quick。")
+def main():
+    print("仅演示 Policy 在模拟输入上的决策，不执行自定义 infer 或 C++。真实推理请运行 python3 framework --quick。")
     with Path(__file__).with_name("dev.jsonl").open(encoding="utf-8") as f:
         requests = [Request(**{k: row[k] for k in Request.__annotations__}) for row in map(json.loads, f)]
     size = max(len(q.prefix.encode()) for q in requests)

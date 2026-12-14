@@ -156,9 +156,9 @@ struct Engine {
 
 #ifndef COURSE_LIBRARY
 #ifdef COURSE_NATIVE
-#include "../solution/native.hpp"
+#include "../../solution/native.hpp"
 using Entry = size_t (*)(Engine &, Cache &, const Request &, const EmitToken &);
-static_assert(is_same_v<decltype(&infer), Entry>, "infer signature: see examples/native.hpp");
+static_assert(is_same_v<decltype(&infer), Entry>, "infer signature: see framework/starter/native.hpp");
 #endif
 
 static void run_turn(Engine &engine, Cache &cache, const Request &r, const string &mode) {

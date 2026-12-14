@@ -118,7 +118,7 @@ if __name__=='__main__':
     p.add_argument('budget',type=int)
     p.add_argument('mode',choices=['on','off','probe'])
     p.add_argument('--ref')
-    p.add_argument('--runner',default='./runner')
+    p.add_argument('--runner',default='./framework/runner')
     a=p.parse_args()
     ref=json.loads(Path(a.ref).read_text()) if a.ref else None
     result=benchmark([a.runner,a.model,str(a.threads),str(a.budget),a.mode],a.trace,a.budget,ref)

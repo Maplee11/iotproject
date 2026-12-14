@@ -61,7 +61,7 @@
 
 接下来请用一个实验回答三个问题。
 
-- **改哪里？** A01 可以在 [Implementation.infer](solution/impl.py) 中沿前缀树查找最近的可恢复节点。请指出准备替换 [Session.infer](runtime.py) 中的哪一步。
+- **改哪里？** A01 可以在 [Implementation.infer](../solution/impl.py) 中沿前缀树查找最近的可恢复节点。请指出准备替换 [Session.infer](../framework/runtime.py) 中的哪一步。
 - **和谁比？** 用相同的两轮输入，对照原程序的整段匹配，记下重算的 token 数和首 token 时延。
 - **什么结果值得追查？** 如果重算的 token 少了，首 token 却来得更晚，请分别测量查找恢复点和读回快照的耗时。
 

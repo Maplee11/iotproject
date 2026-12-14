@@ -3,12 +3,16 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
 from check import benchmark
 
-ROOT = Path(__file__).resolve().parent
+FRAMEWORK = Path(__file__).resolve().parent
+ROOT = FRAMEWORK.parent
+# 用 python3 framework 启动时，框架目录已经在搜索路径中。再加入仓库根目录以加载 solution。
+sys.path.insert(1, str(ROOT))
 
 
 def write_json(path, value):
@@ -27,23 +31,32 @@ def revision():
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="python3 framework", description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--verify', action='store_true', help='检查固定文件和 Python 接口')
+    mode.add_argument('--demo', action='store_true', help='用模拟输入演示缓存策略，无需模型')
     parser.add_argument('--model', default=os.getenv('MODEL'), help='本机 GGUF 文件，默认取环境变量 MODEL')
     parser.add_argument('--threads', type=int, default=8, help='线程上限，默认 8')
-    parser.add_argument('--quick', action='store_true', help='只用 1 个任务的 6 轮输入检查流程')
+    mode.add_argument('--quick', action='store_true', help='只用 1 个任务的 6 轮输入检查流程')
     parser.add_argument('--gap-ms', type=int, default=0, help='任务内两轮之间等待的毫秒数，仅供补充实验')
     parser.add_argument('--size', type=int, help='课上公布的 S，单位为字节，省略时由原程序标定')
     parser.add_argument('--out', type=Path, help='新建结果目录，默认在 results 下按时间命名')
     args = parser.parse_args()
+    if args.verify:
+        from verify import verify
+        return verify()
+    if args.demo:
+        from demo import main as demo
+        return demo()
     if not args.model or not Path(args.model).is_file():
-        parser.error('请用 --model 指定本机 GGUF 文件，或先设置 MODEL。无权重时可先运行 python3 demo.py。')
+        parser.error('请用 --model 指定本机 GGUF 文件，或先设置 MODEL。无权重时可先运行 python3 framework --demo。')
     if args.gap_ms < 0:
         parser.error('--gap-ms 不能为负数')
     if args.threads <= 0 or (args.size is not None and args.size <= 0):
         parser.error('--threads 和 --size 必须为正整数')
     model = Path(args.model).resolve()
     name = 'quick' if args.quick else 'dev'
-    trace = ROOT / 'dev.jsonl'
+    trace = FRAMEWORK / 'dev.jsonl'
     # 快速测试仅取第一项任务，请保留原始行，便于按摘要核对输入。
     inputs = trace.read_bytes()
     if args.quick:
@@ -55,14 +68,14 @@ def main():
     commit = revision()
     print('结果目录', out, flush=True)
     out.mkdir(parents=True)
-    starter = ROOT / 'starter'
-    subprocess.run(['sh','build.sh','--experiment'], cwd=ROOT, check=True)
+    starter = FRAMEWORK / 'starter'
+    subprocess.run(['sh','framework/build.sh','--experiment'], cwd=ROOT, check=True)
 
     def run(label, folder, budget, mode, ref=None):
         print(f'运行 {label}，限额 {budget} B', flush=True)
         env = os.environ.copy()
         env.pop('AIOT_PROFILE', None)
-        if folder == ROOT:
+        if folder == FRAMEWORK:
             env['AIOT_PROFILE'] = str(out / (label + '-phases.json'))
         cmd = [str(folder / 'runner'), str(model), str(args.threads), str(budget), mode]
         result = benchmark(cmd, inputs, budget, ref, env=env, gap_ms=args.gap_ms)
@@ -87,7 +100,7 @@ def main():
               '| --- | --- | --- | --- | ---: | ---: | ---: | ---: |']
     phases = []
     for k in ((2,) if args.quick else (2, 4)):
-        for label, folder, mode in [('starter', starter, 'off'), ('off', ROOT, 'off'), ('on', ROOT, 'on')]:
+        for label, folder, mode in [('starter', starter, 'off'), ('off', FRAMEWORK, 'off'), ('on', FRAMEWORK, 'on')]:
             stem = f'{label}-{k}S'
             result = run(stem, folder, k*size, mode, reference)
             r = result['summary']

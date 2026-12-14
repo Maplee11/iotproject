@@ -1,12 +1,11 @@
 """请在提交前核对固定文件和接口。复测时我会用独立保存的清单再检查一次。"""
-import argparse
 import hashlib
 import inspect
 import subprocess
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-LIST = 'framework.sha256'
+ROOT = Path(__file__).resolve().parents[1]
+LIST = 'framework/manifest.sha256'
 
 
 def check_tree(folder, *, trusted=ROOT, exported=False):
@@ -36,8 +35,8 @@ def check_tree(folder, *, trusted=ROOT, exported=False):
         paths = []
     for name in paths:
         path = Path(name)
-        if (name in files or name in (LIST,'README.md','PPT提纲.md','实验说明.md')
-                or (len(path.parts)==1 and path.suffix.lower() in ('.ppt','.pptx'))):
+        if (name in files or name in (LIST, 'README.md', 'docs/PPT提纲.md', 'docs/实验说明.md')
+                or (len(path.parts) == 1 and path.suffix.lower() in ('.ppt', '.pptx'))):
             continue
         if not name.startswith('solution/'):
             raise ValueError('新增实现和测试请放在 solution/ 下，发现 ' + name)
@@ -67,16 +66,12 @@ def check_python():
                 raise ValueError(f'请保留 {cls.__name__}.{method}{inspect.signature(getattr(base,method))} 的参数')
 
 
-if __name__ == '__main__':
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--build', action='store_true', help=argparse.SUPPRESS)
-    args = p.parse_args()
+def verify():
     try:
         route = check_tree(ROOT)
         if route == 'Python':
             check_python()
-        if not args.build:
-            print('固定文件核对通过。', 'C++ 签名由 sh build.sh 编译检查。' if route == 'C++'
-                  else 'Python 接口检查通过。', '请继续运行 experiment.py --quick 检查真实推理。')
     except ValueError as exc:
         raise SystemExit(str(exc))
+    print('固定文件核对通过。', 'C++ 签名由编译器检查。' if route == 'C++'
+          else 'Python 接口检查通过。', '请继续运行 python3 framework --quick 检查真实推理。')

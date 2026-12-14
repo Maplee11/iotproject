@@ -1,4 +1,4 @@
-# Local builds and measurements
+# 请将本地构建结果、权重、凭据和实验记录留在本机。
 /build/
 /llama/
 runner
@@ -11,10 +11,6 @@ __pycache__/
 .env.*
 *.pem
 *.key
-/quick-ref.json
-/reference.json
-/on-*.json
-/off-*.json
 cpu_backend.so
 /results/
-/build_native
+/framework/build_native
