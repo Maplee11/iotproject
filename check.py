@@ -8,7 +8,7 @@ def require(ok,msg):
 
 def benchmark(cmd,trace,budget,reference=None,timeout=1800,env=None,gap_ms=0):
     require(isinstance(gap_ms,int) and gap_ms>=0,"invalid inter-turn gap")
-    raw=Path(trace).read_bytes()
+    raw=trace if isinstance(trace,bytes) else Path(trace).read_bytes()
     digest=hashlib.sha256(raw).hexdigest()
     requests=[json.loads(x) for x in raw.splitlines()]
     require(requests and len({r['id'] for r in requests})==len(requests),'empty or duplicate inputs')

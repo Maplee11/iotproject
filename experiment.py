@@ -43,7 +43,12 @@ def main():
         parser.error('--threads 和 --size 必须为正整数')
     model = Path(args.model).resolve()
     name = 'quick' if args.quick else 'dev'
-    trace = ROOT / (name + '.jsonl')
+    trace = ROOT / 'dev.jsonl'
+    # The sample is the first complete task of the public trace.
+    inputs = trace
+    if args.quick:
+        lines = trace.read_bytes().splitlines(keepends=True)
+        inputs = b''.join(line for line in lines if json.loads(line)['task'] == 1)
     out = (args.out or ROOT / 'results' / datetime.now().strftime(name+'-%Y%m%d-%H%M%S-%f')).resolve()
     if out.exists():
         parser.error('结果目录已存在，请指定新目录，以免覆盖先前的实验。')
@@ -61,7 +66,7 @@ def main():
         if folder == ROOT:
             env['AIOT_PROFILE'] = str(out / (label + '-phases.json'))
         cmd = [str(folder / 'runner'), str(model), str(args.threads), str(budget), mode]
-        result = benchmark(cmd, trace, budget, ref, env=env, gap_ms=args.gap_ms)
+        result = benchmark(cmd, inputs, budget, ref, env=env, gap_ms=args.gap_ms)
         write_json(out / (label + '.json'), result)
         return result
 
@@ -73,7 +78,8 @@ def main():
     title = '样例自检（仅供调试）' if args.quick else '公开集多轮任务对照'
     if args.gap_ms:
         title = f'补充实验（轮间等待 {args.gap_ms} ms，等待时间不计入推理）'
-    lines = ['# ' + title, '', f'模型 {model.name}，输入 {trace.name}，线程上限 {args.threads}，S = {size} B。',
+    source = 'dev.jsonl 的任务 1' if args.quick else trace.name
+    lines = ['# ' + title, '', f'模型 {model.name}，输入 {source}，线程上限 {args.threads}，S = {size} B。',
              '', '代码版本 ' + commit, '', '## 单个端侧 Agent（batch size = 1）', '',
              '| 限额 | 实现 | 任务中位耗时（ms） | 首 token P95（ms） | TPOT（ms） | token/s | 总耗时（ms） | 峰值（B） | 输出 |',
              '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |']

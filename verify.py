@@ -35,7 +35,7 @@ def check_tree(folder, *, trusted=ROOT, exported=False):
         paths = []
     for name in paths:
         path = Path(name)
-        if (name in files or name in (LIST,'README.md','PPT提纲.md','实验说明.md','选题目录.html')
+        if (name in files or name in (LIST,'README.md','PPT提纲.md','实验说明.md')
                 or (len(path.parts)==1 and path.suffix.lower() in ('.ppt','.pptx'))):
             continue
         if not name.startswith('solution/'):
