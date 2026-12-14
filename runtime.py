@@ -12,8 +12,8 @@ from policy import Baseline, Policy
 @dataclass(frozen=True)
 class Request:
     id: int
-    tenant: int
-    urgent: int
+    task: int
+    turn: int
     limit: int
     prefix: str
     suffix: str
@@ -152,16 +152,14 @@ class Session:
                        prefill_ns=(0 if hit else prefix_ns) + first-saved,
                        decode_ns=decode_ns, clear_ns=cleared-generated)
         if self.profile is not None:
-            self.profile.append(dict(id=req.id, **timings))
+            self.profile.append(dict(id=req.id, task=req.task, turn=req.turn, **timings))
         p.after(req, key, timings)
         emit("D", req.id, len(key) if hit else 0)
 
     def run(self, batch, emit):
-        ordered = list(self.policy.order(batch[:]))
-        if sorted(ordered, key=lambda r:r.id) != sorted(batch, key=lambda r:r.id):
-            raise ValueError("a policy may reorder requests but cannot change or omit them")
-        for req in ordered:
-            self.serve(req, emit)
+        if len(batch) != 1:
+            raise ValueError("batch size must be 1")
+        self.serve(batch[0], emit)
         emit("END", self.peak, self.largest)
 
 
@@ -180,15 +178,12 @@ def main(model, threads, budget, mode):
         session = Session(cpu, policy, mode == "probe", profile)
         output("READY")
         for line in sys.stdin:
-            n = int(line)
-            if not 1 <= n <= 4:
-                raise ValueError("batch size")
-            batch = []
-            for _ in range(n):
-                row = sys.stdin.readline().rstrip("\n").split("\t")
-                batch.append(Request(*map(int, row[:4]), *row[4:]))
-            session.run(batch, output)
-        # Write only after EOF so disk I/O does not enter the timed waves.
+            if int(line) != 1:
+                raise ValueError("batch size must be 1")
+            row = sys.stdin.readline().rstrip("\n").split("\t")
+            req = Request(*map(int, row[:4]), *row[4:])
+            session.run([req], output)
+        # Write only after EOF so disk I/O does not enter the timed turns.
         if profile_path:
             Path(profile_path).write_text(json.dumps(profile, indent=2), encoding="utf-8")
     finally:

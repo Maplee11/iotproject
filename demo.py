@@ -1,5 +1,4 @@
 """只检验 Python 策略的调试示例。没有语言模型，不提供性能成绩。"""
-from itertools import groupby
 from pathlib import Path
 import json
 from policy import Baseline, Policy
@@ -43,24 +42,27 @@ class ToyCPU:
 
 
 def demo(policy):
-    rows = [json.loads(x) for x in Path(__file__).with_name("dev.jsonl").read_text(encoding="utf8").splitlines()]
+    path = Path(__file__).with_name("dev.jsonl")
+    rows = [json.loads(x) for x in path.read_text(encoding="utf8").splitlines()]
     s = max(len(r['prefix'].encode()) for r in rows)
-    for budget in (0,2*s,4*s):
-        driver = Session(ToyCPU(),policy(budget,8))
-        order = []
-        def record(kind,q,v):
+    for budget in (0, 2*s, 4*s):
+        session = Session(ToyCPU(), policy(budget, 8))
+        reused = {}
+
+        def record(kind, q, v):
             if kind == 'D':
-                order.append(q)
-        for _,group in groupby(rows,key=lambda r:r['wave']):
-            batch=[Request(**{k:v for k,v in r.items() if k!='wave'}) for r in group]
-            driver.run(batch,record)
-            if driver.peak > budget or sorted(driver.blocks) != sorted(driver.policy.sizes):
+                reused[q] = v
+
+        for row in rows:
+            req = Request(**{k: row[k] for k in Request.__annotations__})
+            session.run([req], record)
+            if session.peak > budget or session.used != sum(map(len, session.blocks.values())):
                 raise AssertionError("容量或账目不一致")
-        print(policy.__name__, "模拟容量",budget,"峰值",driver.peak,"命中",driver.hits,
-              "第一组并发请求的完成次序",order[16:20])
+        print(policy.__name__, "模拟容量", budget, "峰值", session.peak, "命中", session.hits,
+              "任务 1 各轮", " ".join("命中" if reused[i] else "重算" for i in range(6)))
 
 
-if __name__=='__main__':
-    print("本例不加载模型，模拟字节数和命中次数不能用于报告中的性能对比。")
+if __name__ == '__main__':
+    print("单个 Agent 逐轮回放。这里没有加载模型，模拟结果不能用于性能对比。")
     demo(Baseline)
     demo(Policy)

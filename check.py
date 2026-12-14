@@ -1,5 +1,5 @@
 """Run ONE engine process on a trace, time its output externally and verify token IDs."""
-import argparse, collections, itertools, json, math, os, statistics, subprocess, time, hashlib
+import argparse, json, math, statistics, subprocess, time, hashlib
 from pathlib import Path
 
 def require(ok,msg):
@@ -11,10 +11,21 @@ def benchmark(cmd,trace,budget,reference=None,timeout=1800,env=None):
     digest=hashlib.sha256(raw).hexdigest()
     requests=[json.loads(x) for x in raw.splitlines()]
     require(requests and len({r['id'] for r in requests})==len(requests),'empty or duplicate inputs')
+    require(len({r['wave'] for r in requests})==len(requests),'batch size must be 1')
+    last_task = None
+    seen = set()
+    for row in requests:
+        if row['task'] != last_task:
+            require(row['task'] not in seen, 'tasks cannot be interleaved')
+            last_task = row['task']
+            seen.add(last_task)
+            turn, scenario = 1, row['scenario']
+        require(row['turn']==turn and row['scenario']==scenario, 'invalid task trajectory')
+        turn += 1
     if reference is not None:
         require(reference['sha256']==digest,'reference trace differs')
     records={}
-    waves=[]
+    tasks={}
     peak=largest=0
     proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,env=env)
     from threading import Timer
@@ -30,46 +41,47 @@ def benchmark(cmd,trace,budget,reference=None,timeout=1800,env=None):
         return line.decode('ascii').strip().split()
     try:
         require(read()==['READY'],'startup')
-        for wave,items in itertools.groupby(requests,lambda r:r['wave']):
-            items=list(items)
-            pending={r['id']:r for r in items}
-            require(1<=len(items)<=4,'invalid wave size')
-            payload=str(len(items))+'\n'
-            for r in items:
-                require(not any(x in r['prefix']+r['suffix'] for x in '\r\n\t'),'invalid text')
-                payload+='\t'.join(str(r[k]) for k in ('id','tenant','urgent','limit','prefix','suffix'))+'\n'
-                records[str(r['id'])]=dict(tokens=[],wave=wave,urgent=r['urgent'],tenant=r['tenant'])
+        for r in requests:
+            require(not any(x in r['prefix']+r['suffix'] for x in '\r\n\t'),'invalid text')
+            fields=('id','task','turn','limit','prefix','suffix')
+            payload='1\n'+'\t'.join(str(r[k]) for k in fields)+'\n'
+            rec=records[str(r['id'])]=dict(tokens=[],task=r['task'],turn=r['turn'],scenario=r['scenario'])
             payload=payload.encode()
             start=time.perf_counter_ns()
             while payload:
                 written=proc.stdin.write(payload)
                 require(written,'pipe write error')
                 payload=payload[written:]
-            while pending:
+            while True:
                 parts=read()
                 ms=(time.perf_counter_ns()-start)/1e6
                 require(len(parts)==3 and parts[0] in ('T','D'),'invalid event')
                 kind,q,v=parts[0],int(parts[1]),int(parts[2])
-                require(q in pending and v>=0,'unknown id or negative value')
-                rec=records[str(q)]
+                require(q==r['id'] and v>=0,'unknown id or negative value')
                 if kind=='T':
                     if not rec['tokens']:
                         rec['ttft_ms']=ms
+                    rec['last_token_ms']=ms
                     rec['tokens'].append(v)
-                    require(len(rec['tokens'])<=pending[q]['limit'],'too many tokens')
+                    require(len(rec['tokens'])<=r['limit'],'too many tokens')
                 else:
                     require(rec['tokens'] and (budget>0 or not v),'empty output or reuse at zero budget')
                     if reference is not None:
                         require(rec['tokens']==reference['records'][str(q)]['tokens'],f'token mismatch at {q}')
                     rec.update(done_ms=ms,reused=v)
-                    del pending[q]
+                    break
             end=read()
             elapsed=(time.perf_counter_ns()-start)/1e6
             require(len(end)==3 and end[0]=='END','missing END')
             require(peak<=int(end[1])<=budget and largest<=int(end[2]),'peak invalid or over budget')
             peak,largest=map(int,end[1:])
-            require(peak or not any(records[str(r['id'])]['reused'] for r in items),'reuse but zero peak')
-            waves.append(dict(wave=wave,elapsed_ms=elapsed,peak=peak))
+            require(peak or not rec['reused'],'reuse but zero peak')
+            rec.update(elapsed_ms=elapsed,peak=peak)
+            task=tasks.setdefault(str(r['task']),dict(scenario=r['scenario'],turns=0,elapsed_ms=0,
+                                                       reused=0,first_ms=rec['ttft_ms']))
+            task['turns']+=1
+            task['elapsed_ms']+=elapsed
+            task['reused']+=rec['reused']
         proc.stdin.close()
         require(proc.stdout.read(1)==b'' and proc.wait()==0 and not expired,'trailing output or engine failure')
     finally:
@@ -78,12 +90,17 @@ def benchmark(cmd,trace,budget,reference=None,timeout=1800,env=None):
         proc.wait()
         timer.cancel()
     ttft=sorted(r['ttft_ms'] for r in records.values())
-    total=sum(w['elapsed_ms'] for w in waves)
-    summary=dict(n=len(records),budget=budget,peak=peak,largest=largest,total_ms=total,
+    times=[x['elapsed_ms'] for x in tasks.values()]
+    total=sum(times)
+    intervals=sum(len(r['tokens'])-1 for r in records.values())
+    decode_ms=sum(r['last_token_ms']-r['ttft_ms'] for r in records.values())
+    tpot=decode_ms/intervals if intervals else None
+    summary=dict(n=len(records),batch_size=1,task_count=len(tasks),task_p50_ms=statistics.median(times),
+        task_max_ms=max(times),tpot_ms=tpot,budget=budget,peak=peak,largest=largest,total_ms=total,
         p50_ms=statistics.median(ttft),p95_ms=ttft[math.ceil(.95*len(ttft))-1],
         tokens_s=sum(len(r['tokens']) for r in records.values())*1000/total,
         verified=reference is not None)
-    return dict(sha256=digest,summary=summary,records=records,waves=waves)
+    return dict(sha256=digest,summary=summary,records=records,tasks=tasks)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()

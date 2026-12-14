@@ -1,5 +1,5 @@
 // CPU starter. One model, sequential requests, optional byte-bounded LRU.
-// Interface documented in README.md. Replace run_wave or Cache in your fork.
+// See 实验说明.md for the protocol. Replace run_wave or Cache in your fork.
 #include "llama.h"
 #include <algorithm>
 #include <iostream>
@@ -15,7 +15,7 @@ void check(bool ok, const char *why) {
     if (!ok) throw runtime_error(why);
 }
 struct Request {
-    int id, tenant, urgent, limit;
+    int id, task, turn, limit;
     string prefix, suffix;
 };
 struct Snapshot {
@@ -65,6 +65,8 @@ struct Engine {
         auto c=llama_context_default_params();
         c.n_threads=c.n_threads_batch=threads;
         c.n_ctx=4096;
+        // Token chunk capacity within one request, not a sequence count.
+        c.n_seq_max=1;
         c.n_batch=c.n_ubatch=512;
         ctx=llama_init_from_model(model,c);
         check(ctx,"init");
@@ -143,12 +145,12 @@ int main(int argc,char **argv) try {
         string line;
         while (getline(cin,line)) {
             int n=stoi(line);
-            check(n>0 && n<=4,"wave");
+            check(n==1,"batch size must be 1");
             vector<Request> wave(n);
             for (auto &r:wave) {
                 check(bool(getline(cin,line)),"missing input");
                 istringstream row(line);
-                check(bool(row>>r.id>>r.tenant>>r.urgent>>r.limit) && row.get()=='\t',"fields");
+                check(bool(row>>r.id>>r.task>>r.turn>>r.limit) && row.get()=='\t',"fields");
                 check(bool(getline(row,r.prefix,'\t')) && bool(getline(row,r.suffix)),"text");
             }
             run_wave(engine,cache,wave,mode);

@@ -3,17 +3,13 @@ from collections import OrderedDict
 
 
 class Baseline:
-    """按输入顺序处理，同一前缀完全匹配时复用，按字节上限执行 LRU。"""
+    """逐轮处理，同一前缀完全匹配时复用，按字节上限执行 LRU。"""
 
     def __init__(self, budget, threads):
         self.budget = budget
         self.threads = threads
         self.sizes = OrderedDict()    # 前缀 token 元组 -> 真实快照字节数
         self.used = 0
-
-    def order(self, batch):
-        """返回这一批请求的执行顺序。可读字段见 runtime.Request。"""
-        return batch
 
     def admit(self, req, key, size):
         """新条目是否值得保存？超大条目已由框架过滤。"""
@@ -36,5 +32,5 @@ class Baseline:
 
 class Policy(Baseline):
     # 在这里覆盖一个或多个方法。不改时，on 与 off 行为相同。
-    # 只有排序、缓存等决策用 Python，推理本身仍由本机的 llama.cpp 完成。
+    # 可以利用 req.task 和 req.turn 管理跨轮快照。模型始终在本机运行。
     pass
