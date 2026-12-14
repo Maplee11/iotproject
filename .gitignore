@@ -1,0 +1,24 @@
+# Local builds and measurements
+/build/
+/llama/
+runner
+*.gguf
+*.safetensors
+__pycache__/
+*.pyc
+.DS_Store
+.env
+.env.*
+*.pem
+*.key
+/quick-ref.json
+/reference.json
+/on-*.json
+/off-*.json
+*.aux
+*.out
+*.log
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+cpu_backend.so
