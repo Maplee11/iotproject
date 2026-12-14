@@ -58,7 +58,8 @@ def check_python():
 
     for cls, base, methods in [
             (Policy, Baseline, ('__init__','admit','hit','victim','after','thread_counts')),
-            (Implementation, Session, ('__init__','infer'))]:
+            (Implementation, Session, ('__init__', 'tokenize', 'lookup_cache', 'restore_cache',
+                                       'checkpoints', 'save_cache', 'prefill', 'decode', 'infer'))]:
         if not issubclass(cls, base):
             raise ValueError(f'{cls.__name__} 须继承 {base.__name__}')
         for method in methods:

@@ -133,15 +133,21 @@ struct Engine {
         greedy();
         clear();
     }
-    size_t infer(const Request &r, Cache &cache, bool probe, const EmitToken &emit_token) {
+    // 命中时还原快照。未命中时，学生可以只替换这一段预填充与存档逻辑。
+    using OnMiss = void (*)(Engine &, Cache &, const Request &, const Tokens &, const Tokens &, bool);
+    static void default_miss(Engine &engine, Cache &cache, const Request &,
+                             const Tokens &prefix, const Tokens &suffix, bool probe) {
+        engine.feed(prefix,0);
+        if (cache.cap || probe) cache.insert(engine.ctx,prefix);
+        engine.feed(suffix,prefix.size());
+    }
+    size_t infer(const Request &r, Cache &cache, bool probe, const EmitToken &emit_token,
+                 OnMiss on_miss=default_miss) {
         Tokens p=encode(r.prefix,true), s=encode(r.suffix,false);
         check(p.size()+s.size()+r.limit<=4096,"context");
         bool hit=cache.restore(ctx,p);
-        if (!hit) {
-            feed(p,0);
-            if (cache.cap || probe) cache.insert(ctx,p);
-        }
-        feed(s,p.size());
+        if (hit) feed(s,p.size());
+        else on_miss(*this,cache,r,p,s,probe);
         int next=p.size()+s.size();
         for (int k=0;k<r.limit;k++) {
             auto id=greedy();

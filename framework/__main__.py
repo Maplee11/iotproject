@@ -34,7 +34,7 @@ def main():
     parser = argparse.ArgumentParser(prog="python3 framework", description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--verify', action='store_true', help='检查固定文件和 Python 接口')
-    mode.add_argument('--demo', action='store_true', help='用模拟输入演示缓存策略，无需模型')
+    mode.add_argument('--demo', action='store_true', help='用模拟状态试跑 Python 各阶段，无需模型')
     parser.add_argument('--model', default=os.getenv('MODEL'), help='本机 GGUF 文件，默认取环境变量 MODEL')
     parser.add_argument('--threads', type=int, default=8, help='线程上限，默认 8')
     mode.add_argument('--quick', action='store_true', help='只用 1 个任务的 6 轮输入检查流程')
@@ -115,15 +115,15 @@ def main():
                 data = json.loads(path.read_text(encoding='utf-8'))
                 ids = [str(row['id']) for row in data]
                 if len(ids) == r['n'] and set(ids) == set(result['records']):
-                    fields = ('prefill_ns', 'decode_ns', 'restore_ns', 'save_ns')
+                    fields = ('tokenize_ns', 'lookup_ns', 'prefill_ns', 'decode_ns', 'restore_ns', 'save_ns')
                     totals = [sum(row[key] for row in data) / 1e6 for key in fields]
                     phases.append(f'| {k}S | {label} | ' + ' | '.join(f'{v:.3f}' for v in totals) + ' |')
     lines += [''] + detail
     if phases:
         lines += ['', '## Python 分段累计时间', '',
-                  '各项仅统计相应代码段，单位为毫秒。分词、输出等开销另计。', '',
-                  '| 限额 | 实现 | 预填充 | 解码 | 命中恢复 | 保存与淘汰 |',
-                  '| --- | --- | ---: | ---: | ---: | ---: |'] + phases
+                  '各项仅统计相应代码段，单位为毫秒。输出和清理等开销另计。', '',
+                  '| 限额 | 实现 | 分词 | 查找与线程设置 | 预填充 | 解码 | 命中恢复 | 保存与淘汰 |',
+                  '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |'] + phases
     summary = '\n'.join(lines) + '\n'
     (out / 'summary.md').write_text(summary, encoding='utf-8')
     print(summary)

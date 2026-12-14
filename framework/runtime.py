@@ -137,51 +137,120 @@ class Session:
         self.blocks[key] = self.cpu.save(size)
         p.sizes[key] = size
 
-    def infer(self, req, emit_token):
-        cpu, p = self.cpu, self.policy
-        key = cpu.encode(req.prefix, True)
-        tail = cpu.encode(req.suffix, False)
-        pos = len(key) + len(tail)
-        if not tail or pos + req.limit > 4096:
-            raise ValueError("invalid sequence length")
-        hit = key in self.blocks
-        p.missing_tokens = len(tail) if hit else pos
-        cpu.threads(*p.thread_counts(req))
-        start = time.perf_counter_ns()
-        if hit:
-            cpu.restore(self.blocks[key], len(key))
-            p.hit(req, key)
-            self.hits += 1
-        else:
-            cpu.feed(key, 0)
-        ready = time.perf_counter_ns()
-        if not hit and (self.budget or self.probe):
+    # 每一处都有可运行的默认实现。在 solution/impl.py 里只重写本题涉及的方法。
+    def tokenize(self, req):
+        """按原来的两段边界分词，返回两个 token 元组。"""
+        return self.cpu.encode(req.prefix, True), self.cpu.encode(req.suffix, False)
+
+    def lookup_cache(self, req, key, tail):
+        """仅查找。返回能完整恢复的 token 前缀，未命中返回空元组。"""
+        return key if key in self.blocks else ()
+
+    def restore_cache(self, req, matched):
+        """将模型恢复到 matched 末尾。"""
+        self.cpu.restore(self.blocks[matched], len(matched))
+        self.policy.hit(req, matched)
+
+    def checkpoints(self, req, key, tail):
+        """要保存的绝对 token 位置，按递增顺序给出。至少留一个输入用于预测。"""
+        return (len(key),)
+
+    def save_cache(self, req, key):
+        """此时模型恰好算完 key。默认使用带容量检查的快照和淘汰策略。"""
+        if key not in self.blocks:
             self.save_prefix(req, key)
-        saved = time.perf_counter_ns()
-        token = cpu.feed(tail, len(key))
-        first = time.perf_counter_ns()
-        decode_ns = 0
+
+    def prefill(self, req, ids, pos):
+        """从绝对位置 pos 追加一段非空输入，返回紧随其后的贪心预测。"""
+        return self.cpu.feed(ids, pos)
+
+    def decode(self, req, token, pos, emit_token):
+        """首个预测已经在 token 中，pos 为输入总长度。"""
         for j in range(req.limit):
             emit_token(token)
-            if cpu.eog(token) or j + 1 == req.limit:
+            if self.cpu.eog(token) or j + 1 == req.limit:
                 break
-            step = time.perf_counter_ns()
-            token = cpu.feed([token], pos)
-            decode_ns += time.perf_counter_ns() - step
+            token = self.cpu.feed([token], pos)
             pos += 1
-        generated = time.perf_counter_ns()
-        cpu.clear()
-        cleared = time.perf_counter_ns()
-        # 最后一个输入 token 给出首个预测。命中时请把前缀耗时记在恢复项，避免重复计时。
-        prefix_ns = ready - start
-        timings = dict(hit=hit, prefix_ns=prefix_ns, save_ns=saved-ready,
-                       rest_ns=cleared-saved, restore_ns=prefix_ns if hit else 0,
-                       prefill_ns=(0 if hit else prefix_ns) + first-saved,
-                       decode_ns=decode_ns, clear_ns=cleared-generated)
-        if self.profile is not None:
-            self.profile.append(dict(id=req.id, task=req.task, turn=req.turn, **timings))
+
+    def infer(self, req, emit_token):
+        """框架调度一轮。除非需要改变阶段顺序，否则请直接继承。"""
+        clock = time.perf_counter_ns
+        self.metrics = {}
+        start = clock()
+        key, tail = self.tokenize(req)
+        if not isinstance(key, tuple) or not isinstance(tail, tuple) or not key or not tail:
+            raise ValueError("tokenize must return two nonempty tuples")
+        tokens = key + tail
+        end = len(tokens)
+        if end + req.limit > 4096:
+            raise ValueError("invalid sequence length")
+        encoded = clock()
+        matched = self.lookup_cache(req, key, tail) if self.budget else ()
+        if (not isinstance(matched, tuple) or len(matched) >= end or
+                tokens[:len(matched)] != matched):
+            raise ValueError("lookup_cache must return a proper prefix of the input tokens")
+        reused = len(matched)
+        p = self.policy
+        p.missing_tokens = end - reused
+        self.cpu.threads(*p.thread_counts(req))
+        ready = clock()
+        if matched:
+            self.restore_cache(req, matched)
+            self.hits += 1
+        restored = clock()
+        pos = reused
+        prefill_ns = save_ns = prefix_ns = 0
+        previous = 0
+        for stop in self.checkpoints(req, key, tail):
+            if type(stop) is not int or not previous < stop < end:
+                raise ValueError("checkpoints must increase strictly within the input")
+            previous = stop
+            if stop <= reused:
+                continue
+            tick = clock()
+            self.prefill(req, tokens[pos:stop], pos)
+            prefill_ns += clock() - tick
+            pos = stop
+            if stop <= len(key):
+                prefix_ns = prefill_ns
+            if self.budget or self.probe:
+                tick = clock()
+                self.save_cache(req, tokens[:stop])
+                save_ns += clock() - tick
+
+        tick = clock()
+        token = self.prefill(req, tokens[pos:], pos)
+        first = clock()
+        prefill_ns += first - tick
+        output_ns = 0
+
+        def send(token_id):
+            nonlocal output_ns
+            tick = clock()
+            emit_token(token_id)
+            output_ns += clock() - tick
+
+        # 候选被拒时可用本轮 token 重放，不需要再次分词或跨轮保存。
+        self.input_tokens = tokens
+        try:
+            self.decode(req, token, end, send)
+        finally:
+            self.input_tokens = ()
+        generated = clock()
+        self.cpu.clear()
+        cleared = clock()
+        restore_ns = restored - ready if matched else 0
+        timings = dict(hit=bool(matched), reused=reused, tokenize_ns=encoded-start,
+                       lookup_ns=ready-encoded, restore_ns=restore_ns, save_ns=save_ns,
+                       prefill_ns=prefill_ns, decode_ns=generated-first-output_ns,
+                       clear_ns=cleared-generated, prefix_ns=restore_ns or prefix_ns,
+                       rest_ns=cleared-restored-save_ns-prefix_ns)
         p.after(req, key, timings)
-        return len(key) if hit else 0
+        if self.profile is not None:
+            self.profile.append(dict(id=req.id, task=req.task, turn=req.turn,
+                                     metrics=self.metrics, **timings))
+        return reused
 
 
 def run_turn(session, req, emit):

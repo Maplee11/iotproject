@@ -1,13 +1,13 @@
-"""请用这个例子观察策略怎样决定缓存哪些前缀。这里不加载模型。"""
-from pathlib import Path
+"""用 UTF-8 字节代替 token，核对 Python 实现的状态和输出。无需模型。"""
 import json
+from zlib import crc32
+from pathlib import Path
+
 from policy import Baseline
-from solution.impl import Policy
 from runtime import Request, Session, run_turn
 
 
 class ToyCPU:
-    """用 UTF-8 长度模拟快照容量，输出固定占位值。"""
     def __init__(self):
         self.clear()
 
@@ -19,16 +19,27 @@ class ToyCPU:
         return tuple(text.encode())
 
     def feed(self, ids, pos):
-        if pos != len(self.state):
-            raise ValueError("位置错误")
+        if not ids or pos != len(self.state):
+            raise ValueError("预填充长度或位置错误")
         self.state.extend(ids)
-        return 1
+        # 依赖完整历史，便于发现错误恢复、漏算或重复追加。
+        return crc32(self.state) % 251 + 1
+
+    def predict_many(self, ids, pos):
+        return tuple(self.feed((x,), pos+i) for i, x in enumerate(ids))
 
     def size(self):
         return len(self.state)
 
+    def save_into(self, block):
+        if len(block) != self.size():
+            raise ValueError("快照缓冲区长度错误")
+        block[:] = self.state
+
     def save(self, length):
-        return bytearray(self.state)
+        block = bytearray(length)
+        self.save_into(block)
+        return block
 
     def restore(self, block, pos):
         if len(block) != pos:
@@ -42,27 +53,38 @@ class ToyCPU:
         return False
 
 
-def demo(policy, requests, s):
-    for budget in (0, 2*s, 4*s):
-        session = Session(ToyCPU(), policy(budget, 8))
-        reused = {}
+def demo(session, requests, reference=None):
+    answers, reused = {}, {}
 
-        def record(kind, q, v):
-            if kind == 'D':
-                reused[q] = v
+    def record(kind, q, v):
+        if kind == 'T':
+            answers.setdefault(q, []).append(v)
+        if kind == 'D':
+            reused[q] = v
 
-        for req in requests:
-            run_turn(session, req, record)
-            if session.used != sum(map(len, session.blocks.values())):
-                raise AssertionError("容量或账目不一致")
-        print(policy.__name__, "模拟容量", budget, "峰值", session.peak, "命中", session.hits,
-              "任务 1 各轮", " ".join("命中" if reused[q.id] else "重算" for q in requests if q.task == 1))
+    for req in requests:
+        run_turn(session, req, record)
+        if reference is not None and answers[req.id] != reference[req.id]:
+            raise ValueError(f"请求 {req.id} 的模拟输出与无缓存结果不一致")
+        if session.cpu.state:
+            raise ValueError(f"请求 {req.id} 结束后仍有未清除的模型状态")
+    print(type(session).__name__, "模拟容量", session.budget, "峰值", session.peak,
+          "命中", sum(n > 0 for n in reused.values()), "任务 1 各轮",
+          " ".join("命中" if reused[q.id] else "重算" for q in requests if q.task == 1))
+    return answers
 
 
 def main():
-    print("仅演示 Policy 在模拟输入上的决策，不执行自定义 infer 或 C++。真实推理请运行 python3 framework --quick。")
-    with Path(__file__).with_name("dev.jsonl").open(encoding="utf-8") as f:
+    root = Path(__file__).resolve().parents[1]
+    if (root / 'solution/native.hpp').exists():
+        raise SystemExit("C++ 路线请用 python3 framework --quick 编译并试跑。")
+    from solution.impl import Implementation, Policy
+    print("模拟 Python 各阶段。字节代替 token，不能用来判断实际分词、输出或性能。")
+    with (root / 'framework/dev.jsonl').open(encoding='utf-8') as f:
         requests = [Request(**{k: row[k] for k in Request.__annotations__}) for row in map(json.loads, f)]
     size = max(len(q.prefix.encode()) for q in requests)
-    for policy in (Baseline, Policy):
-        demo(policy, requests, size)
+    reference = demo(Session(ToyCPU(), Baseline(0, 8)), requests)
+    for budget in (2*size, 4*size):
+        demo(Session(ToyCPU(), Baseline(budget, 8)), requests, reference)
+        demo(Implementation(ToyCPU(), Policy(budget, 8)), requests, reference)
+    print(f"模拟输出核对通过，共 {len(requests)} 轮。请用真实模型复测。")
