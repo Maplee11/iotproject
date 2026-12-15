@@ -15,7 +15,7 @@
 
 ## 选题目录
 
-**[① 查询其他组选题](https://table.nju.edu.cn/dtable/universal-app/links/31cab635593540cfaf35)**　→　**[② 登记本组选题](https://table.nju.edu.cn/dtable/external-links/1687d11b1a0548e2a024/)**
+**[① 查询其他组选题](https://table.nju.edu.cn/dtable/universal-app/links/31cab635593540cfaf35)**　→　**[② 登记本组选题](https://table.nju.edu.cn/dtable/links/19312e793a144aea9576)**
 
 请用南大统一身份认证登录，先查重，再登记。**各组只能从下表的 45 道题中选择，不接受自拟题目。** 一组一题，题号和核心方法都不能与其他组重复。
 
